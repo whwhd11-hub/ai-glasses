@@ -35,6 +35,7 @@
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%; text-size-adjust: 100%;   /* 가로로 돌릴 때 글자가 멋대로 커지지 않게 */
     overscroll-behavior: none;
     word-break: keep-all;
   }
@@ -118,11 +119,11 @@
   /* start screen */
   #start {
     position: absolute; inset: 0; z-index: 5;
-    display: flex; flex-direction: column; justify-content: center;
+    display: flex; flex-direction: column; overflow-y: auto;
     padding: calc(var(--safe-t) + 28px) calc(var(--safe-r) + 26px) calc(var(--safe-b) + 28px) calc(var(--safe-l) + 26px);
     background: #0b0d0f;
   }
-  #start .inner { width: 100%; max-width: 420px; margin: 0 auto; }
+  #start .inner { width: 100%; max-width: 420px; margin: auto; }   /* 가운데 정렬, 화면이 낮으면 스크롤 */
   #start h1 { margin: 0 0 8px; font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
   #start .lead { margin: 0 0 28px; font-size: 16px; line-height: 1.55; color: var(--muted); }
   #start-error { margin: 14px 0 0; font-size: 14px; line-height: 1.5; color: var(--err); }
@@ -177,6 +178,18 @@
   #log p { margin: 0; font-size: 16px; line-height: 1.5; }
   .empty { margin: 8px 0 20px; font-size: 15px; color: var(--muted); }
 
+  /* 가로 화면: 답은 왼쪽 아래, 버튼은 오른쪽 아래 한 줄 */
+  @media (orientation: landscape) {
+    .top { padding-bottom: 12px; }
+    .bottom { display: flex; align-items: flex-end; gap: 18px; padding-top: 36px; }
+    .bottom .text { flex: 1; min-width: 0; }
+    #caption { max-height: 44vh; font-size: clamp(18px, 5.6vh, 26px); }
+    #meta { margin-top: 5px; }
+    .controls { flex: none; margin-top: 0; gap: 8px; }
+    .side-btn { width: 60px; }
+    #toggle { width: 58px; height: 58px; }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .chip[data-kind="busy"] .dot { animation: none; }
   }
@@ -195,8 +208,10 @@
 </header>
 
 <section class="bottom" id="bottom" hidden>
-  <p id="caption" class="placeholder" aria-live="polite">카메라를 비추면 여기에 설명이 나옵니다.</p>
-  <p id="meta"></p>
+  <div class="text">
+    <p id="caption" class="placeholder" aria-live="polite">카메라를 비추면 여기에 답이 나옵니다.</p>
+    <p id="meta"></p>
+  </div>
   <div class="controls">
     <button class="side-btn" id="open-log" aria-label="지난 설명 기록">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>
@@ -301,10 +316,12 @@
   ];
 
   const DEFAULT_PROMPT =
-    '당신은 사용자가 쓰고 있는 스마트 안경의 시각 보조입니다. ' +
-    '카메라에 보이는 장면을 한국어 1~2문장으로 간결하게 설명하세요. ' +
-    '가장 눈에 띄는 사물, 사람, 행동을 먼저 말하고, 간판, 화면, 문서처럼 읽을 수 있는 글자가 있으면 그대로 읽어 주세요. ' +
-    '보이지 않는 것은 추측하지 말고, 머리말이나 맺음말 없이 설명만 쓰세요.';
+    '당신은 사용자가 쓰고 있는 스마트 안경의 시각 보조입니다. 카메라 화면을 보고 한국어로 짧게 답하세요. ' +
+    '화면에 문제나 질문(계산 문제, 퀴즈, 객관식 문항, 빈칸 채우기 등)이 보이면 풀이 과정 없이 답만 말하세요. ' +
+    '예: 화면에 "1+1은?"이 보이면 "답은 2입니다." ' +
+    '객관식이면 번호와 보기 내용을 함께 말하고, 문제가 여러 개면 문제 번호를 붙여 각각 답하세요. ' +
+    '글자가 잘리거나 흐려서 문제를 끝까지 읽을 수 없으면 추측하지 말고 무엇이 안 보이는지 한 문장으로 말하세요. ' +
+    '문제가 보이지 않으면 보이는 장면을 한 문장으로 설명하세요. 머리말이나 맺음말은 쓰지 마세요.';
 
   // ---------------------------------------------------------------- 저장소
   const mem = {};
@@ -503,8 +520,8 @@
     const model = cfg.model;
     const useFallback = model.fallback && !state.noFallback;
     const ask = state.lastText
-      ? '직전 설명: "' + state.lastText + '"\n지금 화면을 설명하세요. 장면이 직전 설명과 사실상 같으면 "' + NO_CHANGE + '"이라고만 답하세요.'
-      : '지금 화면을 설명하세요.';
+      ? '직전 답변: "' + state.lastText + '"\n지금 화면을 보고 지침대로 답하세요. 화면이 직전과 사실상 같으면 "' + NO_CHANGE + '"이라고만 답하세요.'
+      : '지금 화면을 보고 지침대로 답하세요.';
 
     const headers = {
       'content-type': 'application/json',
