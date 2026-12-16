@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>AI 안경</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<!--
+  AI 안경 - 카메라에 보이는 장면을 실시간으로 글로 설명하는 단일 파일 웹 페이지.
+  대상: iOS Safari / Android Chrome / 데스크톱 Chrome (카메라는 HTTPS 또는 localhost에서만 켜진다)
+  의존성: 없음 (외부 스크립트, 폰트, CDN 없음). 통신 대상은 api.anthropic.com 하나뿐이다.
+  API 키는 이 브라우저의 localStorage에만 저장한다.
+-->
+<style>
+  :root {
+    --ink: #fff;
+    --muted: rgba(255, 255, 255, .68);
+    --faint: rgba(255, 255, 255, .16);
+    --live: #6ee7b7;
+    --busy: #fbbf24;
+    --err: #fb7185;
+    --sheet: #15181b;
+    --field: #22272c;
+    --accent: #6ee7b7;
+    --accent-ink: #062a1e;
+    --safe-t: env(safe-area-inset-top, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-l: env(safe-area-inset-left, 0px);
+    --safe-r: env(safe-area-inset-right, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: #000; }
+  body {
+    position: fixed; inset: 0; overflow: hidden;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    word-break: keep-all;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  [hidden] { display: none !important; }
+
+  /* camera */
+  #video {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; background: #000;
+  }
+  #video.mirror { transform: scaleX(-1); }
+
+  /* top bar */
+  .top {
+    position: absolute; left: 0; right: 0; top: 0; z-index: 2;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: calc(var(--safe-t) + 12px) calc(var(--safe-r) + 14px) 28px calc(var(--safe-l) + 14px);
+    background: linear-gradient(to bottom, rgba(0, 0, 0, .55), rgba(0, 0, 0, 0));
+    pointer-events: none;
+  }
+  .top > * { pointer-events: auto; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 13px 0 11px; border-radius: 17px;
+    background: rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    font-size: 13px; font-weight: 600; letter-spacing: .01em;
+    max-width: calc(100vw - 96px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .chip[data-kind="live"] .dot { background: var(--live); }
+  .chip[data-kind="busy"] .dot { background: var(--busy); animation: pulse 1s ease-in-out infinite; }
+  .chip[data-kind="error"] .dot { background: var(--err); }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .icon-btn {
+    flex: none; width: 44px; height: 44px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  .icon-btn:active { background: rgba(255, 255, 255, .22); }
+  .icon-btn svg { width: 22px; height: 22px; }
+
+  /* bottom: caption + controls */
+  .bottom {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+    padding: 72px calc(var(--safe-r) + 18px) calc(var(--safe-b) + 14px) calc(var(--safe-l) + 18px);
+    background: linear-gradient(to top, rgba(0, 0, 0, .88) 0%, rgba(0, 0, 0, .7) 55%, rgba(0, 0, 0, 0) 100%);
+  }
+  #caption {
+    margin: 0; max-height: 38vh; overflow-y: auto;
+    font-size: clamp(19px, 5.4vw, 26px); line-height: 1.45; font-weight: 600;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, .7);
+    text-wrap: pretty;
+  }
+  #caption.placeholder { color: var(--muted); font-weight: 500; }
+  #meta {
+    margin: 8px 0 0; min-height: 18px;
+    font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  #meta.error { color: var(--err); }
+  .controls {
+    margin-top: 14px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .side-btn {
+    width: 76px; height: 52px; border-radius: 14px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+  }
+  .side-btn svg { width: 22px; height: 22px; color: var(--ink); }
+  .side-btn:active { background: var(--faint); }
+  #toggle {
+    width: 68px; height: 68px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--ink); color: #000;
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, .22);
+  }
+  #toggle:active { transform: scale(.95); }
+  #toggle svg { width: 28px; height: 28px; }
+
+  /* start screen */
+  #start {
+    position: absolute; inset: 0; z-index: 5;
+    display: flex; flex-direction: column; justify-content: center;
+    padding: calc(var(--safe-t) + 28px) calc(var(--safe-r) + 26px) calc(var(--safe-b) + 28px) calc(var(--safe-l) + 26px);
+    background: #0b0d0f;
+  }
+  #start .inner { width: 100%; max-width: 420px; margin: 0 auto; }
+  #start h1 { margin: 0 0 8px; font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
+  #start .lead { margin: 0 0 28px; font-size: 16px; line-height: 1.55; color: var(--muted); }
+  #start-error { margin: 14px 0 0; font-size: 14px; line-height: 1.5; color: var(--err); }
+
+  /* form */
+  label { display: block; margin: 0 0 7px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .field { margin-bottom: 18px; }
+  input, select, textarea {
+    width: 100%; font: inherit; font-size: 16px; color: var(--ink);
+    background: var(--field); border: 1px solid transparent; border-radius: 12px;
+    padding: 13px 14px; outline: none; -webkit-appearance: none; appearance: none;
+  }
+  select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 12px center; background-size: 18px;
+    padding-right: 40px;
+  }
+  textarea { min-height: 132px; line-height: 1.5; resize: vertical; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  .hint { margin: 7px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .primary {
+    width: 100%; height: 54px; border-radius: 14px;
+    background: var(--accent); color: var(--accent-ink);
+    font-size: 17px; font-weight: 700;
+  }
+  .primary:active { filter: brightness(.9); }
+  .text-btn { height: 44px; padding: 0 4px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .text-btn.danger { color: var(--err); }
+
+  /* sheets */
+  .backdrop { position: absolute; inset: 0; z-index: 8; background: rgba(0, 0, 0, .55); }
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 9;
+    max-height: 88%; display: flex; flex-direction: column;
+    background: var(--sheet); border-radius: 22px 22px 0 0;
+    padding-bottom: var(--safe-b);
+  }
+  .sheet-head {
+    flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 16px calc(var(--safe-r) + 12px) 8px calc(var(--safe-l) + 22px);
+  }
+  .sheet-head h2 { margin: 0; font-size: 19px; font-weight: 700; }
+  .sheet-body {
+    overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 10px calc(var(--safe-r) + 22px) 22px calc(var(--safe-l) + 22px);
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+  #log { list-style: none; margin: 0; padding: 0; }
+  #log li { padding: 14px 0; border-top: 1px solid var(--faint); }
+  #log li:first-child { border-top: 0; padding-top: 4px; }
+  #log time { display: block; margin-bottom: 4px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #log p { margin: 0; font-size: 16px; line-height: 1.5; }
+  .empty { margin: 8px 0 20px; font-size: 15px; color: var(--muted); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chip[data-kind="busy"] .dot { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<video id="video" playsinline muted autoplay></video>
+<canvas id="canvas" hidden></canvas>
+
+<header class="top" id="top" hidden>
+  <div class="chip" id="status" data-kind="idle" role="status"><span class="dot"></span><span id="status-text">준비 중</span></div>
+  <button class="icon-btn" id="open-settings" aria-label="설정">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
+  </button>
+</header>
+
+<section class="bottom" id="bottom" hidden>
+  <p id="caption" class="placeholder" aria-live="polite">카메라를 비추면 여기에 설명이 나옵니다.</p>
+  <p id="meta"></p>
+  <div class="controls">
+    <button class="side-btn" id="open-log" aria-label="지난 설명 기록">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>
+      기록
+    </button>
+    <button id="toggle" aria-label="일시정지">
+      <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+      <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/></svg>
+    </button>
+    <button class="side-btn" id="flip" aria-label="전면 후면 카메라 전환">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.3-6.4L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.3 6.4L3 16"/><path d="M3 21v-5h5"/></svg>
+      전환
+    </button>
+  </div>
+</section>
+
+<section id="start">
+  <div class="inner">
+    <h1>AI 안경</h1>
+    <p class="lead">카메라에 보이는 장면을 실시간으로 글로 설명합니다.</p>
+    <div class="field" id="start-key-field">
+      <label for="start-key">Anthropic API 키</label>
+      <input id="start-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
+      <p class="hint">키는 이 기기의 브라우저에만 저장되고 api.anthropic.com 으로만 전송됩니다.</p>
+    </div>
+    <button class="primary" id="start-btn">카메라 시작</button>
+    <p id="start-error" role="alert" hidden></p>
+  </div>
+</section>
+
+<div class="backdrop" id="backdrop" hidden></div>
+
+<section class="sheet" id="settings" role="dialog" aria-labelledby="settings-title" hidden>
+  <div class="sheet-head">
+    <h2 id="settings-title">설정</h2>
+    <button class="text-btn" data-close>닫기</button>
+  </div>
+  <div class="sheet-body">
+    <div class="field">
+      <label for="set-key">Anthropic API 키</label>
+      <input id="set-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
+    </div>
+    <div class="field">
+      <label for="set-model">모델</label>
+      <select id="set-model"></select>
+    </div>
+    <div class="field">
+      <label for="set-interval">설명 간격</label>
+      <select id="set-interval">
+        <option value="0">쉬지 않고 연속</option>
+        <option value="3000">설명이 끝나고 3초 뒤</option>
+        <option value="5000">설명이 끝나고 5초 뒤</option>
+        <option value="10000">설명이 끝나고 10초 뒤</option>
+        <option value="30000">설명이 끝나고 30초 뒤</option>
+      </select>
+      <p class="hint">설명 한 번마다 API 호출 한 번이 과금됩니다. 간격이 짧을수록 호출이 늘어납니다.</p>
+    </div>
+    <div class="field">
+      <label for="set-prompt">설명 지침</label>
+      <textarea id="set-prompt" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="text-btn" id="reset-prompt">기본 지침으로</button>
+        <button class="text-btn danger" id="clear-key">저장된 키 지우기</button>
+      </div>
+    </div>
+    <button class="primary" id="save-settings">저장</button>
+  </div>
+</section>
+
+<section class="sheet" id="logsheet" role="dialog" aria-labelledby="log-title" hidden>
+  <div class="sheet-head">
+    <h2 id="log-title">지난 설명</h2>
+    <button class="text-btn" data-close>닫기</button>
+  </div>
+  <div class="sheet-body">
+    <p class="empty" id="log-empty">아직 기록이 없습니다.</p>
+    <ol id="log"></ol>
+  </div>
+</section>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------- 설정값
+  const API_URL = 'https://api.anthropic.com/v1/messages';
+  const API_VERSION = '2026-10-21';
+  const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+  const MAX_TOKENS = 8000;          // 생각(thinking) 토큰 포함 상한. 실제 설명은 1~2문장이다.
+  const FRAME_LONG_EDGE = 1024;     // 전송할 프레임의 긴 변(px)
+  const FRAME_QUALITY = 0.8;        // JPEG 품질
+  const REQUEST_TIMEOUT_MS = 60000;
+  const LOG_MAX = 50;
+  const NO_CHANGE = '변화 없음';
+
+  // fallback: 안전 분류기가 요청을 거절했을 때 서버가 다른 모델로 다시 돌리는 옵션.
+  // Haiku 5.5 는 서버 측 fallback 이 없어서 넣지 않는다.
+  const MODELS = [
+    { id: 'claude-opus-5-5',   label: 'Claude Opus 5.5 (기본)',        fallback: true },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5',             fallback: true },
+    { id: 'claude-haiku-5-5',  label: 'Claude Haiku 5.5 (가장 저렴)',  fallback: false },
+  ];
+
+  const DEFAULT_PROMPT =
+    '당신은 사용자가 쓰고 있는 스마트 안경의 시각 보조입니다. ' +
+    '카메라에 보이는 장면을 한국어 1~2문장으로 간결하게 설명하세요. ' +
+    '가장 눈에 띄는 사물, 사람, 행동을 먼저 말하고, 간판, 화면, 문서처럼 읽을 수 있는 글자가 있으면 그대로 읽어 주세요. ' +
+    '보이지 않는 것은 추측하지 말고, 머리말이나 맺음말 없이 설명만 쓰세요.';
+
+  // ---------------------------------------------------------------- 저장소
+  const mem = {};
+  const store = {
+    get(k, d) {
+      try { const v = localStorage.getItem('aiglass.' + k); if (v !== null) return v; } catch (e) {}
+      return k in mem ? mem[k] : d;
+    },
+    set(k, v) { mem[k] = v; try { localStorage.setItem('aiglass.' + k, v); } catch (e) {} },
+    del(k) { delete mem[k]; try { localStorage.removeItem('aiglass.' + k); } catch (e) {} },
+  };
+
+  const cfg = {
+    get key() { return store.get('key', '').trim(); },
+    get model() {
+      const id = store.get('model', MODELS[0].id);
+      return MODELS.find(m => m.id === id) || MODELS[0];
+    },
+    get interval() {
+      const n = parseInt(store.get('interval', '3000'), 10);
+      return Number.isFinite(n) && n >= 0 ? n : 3000;
+    },
+    get prompt() { return store.get('prompt', '').trim() || DEFAULT_PROMPT; },
+  };
+
+  // ---------------------------------------------------------------- 요소
+  const $ = id => document.getElementById(id);
+  const video = $('video'), canvas = $('canvas');
+  const statusEl = $('status'), statusText = $('status-text');
+  const captionEl = $('caption'), metaEl = $('meta');
+
+  // ---------------------------------------------------------------- 상태
+  const state = {
+    stream: null,
+    facing: 'environment',
+    started: false,       // 카메라가 한 번이라도 켜졌는가
+    paused: false,        // 사용자가 멈췄거나, 계속할 수 없는 오류로 멈춤
+    sheetOpen: false,
+    ctrl: null,           // 진행 중인 요청의 AbortController
+    lastText: '',         // 직전 설명
+    hasCaption: false,
+    noFallback: false,    // fallback 옵션 때문에 실패한 것으로 보이면 이 세션에서는 끈다
+    wakeLock: null,
+    log: [],
+  };
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const canRun = () => state.started && !state.paused && !state.sheetOpen && !document.hidden;
+  const clock = d => [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+
+  function setStatus(kind, text) {
+    statusEl.dataset.kind = kind;
+    statusText.textContent = text;
+  }
+  function setMeta(text, isError) {
+    metaEl.textContent = text || '';
+    metaEl.classList.toggle('error', !!isError);
+  }
+  function showCaption(text) {
+    captionEl.classList.remove('placeholder');
+    captionEl.textContent = text;
+    captionEl.scrollTop = captionEl.scrollHeight;
+    state.hasCaption = true;
+  }
+  function syncToggle() {
+    // SVG 요소에는 .hidden 프로퍼티가 없어서 속성으로 바꾼다
+    $('icon-pause').toggleAttribute('hidden', state.paused);
+    $('icon-play').toggleAttribute('hidden', !state.paused);
+    $('toggle').setAttribute('aria-label', state.paused ? '다시 시작' : '일시정지');
+  }
+  function pause(statusLabel, kind) {
+    state.paused = true;
+    if (state.ctrl) state.ctrl.abort();
+    setStatus(kind || 'idle', statusLabel || '일시정지');
+    syncToggle();
+  }
+  function resume() {
+    state.paused = false;
+    setMeta('');
+    setStatus('live', '보는 중');
+    syncToggle();
+  }
+
+  // ---------------------------------------------------------------- 카메라
+  function cameraErrorText(e) {
+    const n = e && e.name;
+    if (n === 'NotAllowedError' || n === 'SecurityError') return '카메라 권한이 거부됐습니다. 브라우저 설정에서 이 사이트의 카메라를 허용한 뒤 다시 시도하세요.';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return '사용할 수 있는 카메라를 찾지 못했습니다.';
+    if (n === 'NotReadableError' || n === 'AbortError') return '카메라를 열지 못했습니다. 다른 앱이 카메라를 쓰고 있는지 확인하세요.';
+    return '카메라를 켜지 못했습니다: ' + ((e && e.message) || n || '알 수 없는 오류');
+  }
+
+  function stopCamera() {
+    if (state.stream) state.stream.getTracks().forEach(t => t.stop());
+    state.stream = null;
+    video.srcObject = null;
+  }
+
+  async function startCamera() {
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('이 주소에서는 카메라를 쓸 수 없습니다. https:// 주소로 열어야 합니다.');
+    }
+    stopCamera();
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: state.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+    } catch (e) {
+      throw new Error(cameraErrorText(e));
+    }
+    state.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    const actual = track && track.getSettings ? track.getSettings().facingMode : '';
+    video.classList.toggle('mirror', (actual || state.facing) === 'user');
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) { /* autoplay 가 막혀도 muted+playsinline 이라 대개 재생된다 */ }
+  }
+
+  function grabFrame() {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h || video.readyState < 2) return null;
+    const scale = Math.min(1, FRAME_LONG_EDGE / Math.max(w, h));
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL('image/jpeg', FRAME_QUALITY);
+    const i = url.indexOf(',');
+    return i > 0 ? url.slice(i + 1) : null;
+  }
+
+  async function keepAwake() {
+    try {
+      if ('wakeLock' in navigator && !document.hidden) state.wakeLock = await navigator.wakeLock.request('screen');
+    } catch (e) { /* 지원하지 않거나 거부되면 그냥 진행 */ }
+  }
+
+  // ---------------------------------------------------------------- API
+  class ApiError extends Error {
+    constructor(status, type, message, code, retryAfter) {
+      super(message || type || ('HTTP ' + status));
+      this.name = 'ApiError';
+      this.status = status; this.type = type; this.code = code; this.retryAfter = retryAfter;
+    }
+  }
+
+  async function errorFromResponse(res) {
+    let type = '', message = '', code = '';
+    try {
+      const j = await res.json();
+      if (j && j.error) {
+        type = j.error.type || '';
+        message = j.error.message || '';
+        code = (j.error.details && j.error.details.error_code) || '';
+      }
+    } catch (e) {}
+    const ra = parseFloat(res.headers.get('retry-after') || '');
+    return new ApiError(res.status, type, message, code, Number.isFinite(ra) ? ra : null);
+  }
+
+  // SSE 스트림을 읽어 data: JSON 이벤트마다 onEvent 를 부른다.
+  async function readSSE(res, onEvent) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    const flush = block => {
+      const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+      if (!data) return;
+      let ev;
+      try { ev = JSON.parse(data); } catch (e) { return; }
+      onEvent(ev);
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        flush(buf.slice(0, i));
+        buf = buf.slice(i + 2);
+      }
+    }
+    if (buf.trim()) flush(buf);
+  }
+
+  function isNoChange(text) {
+    return text.replace(/[\s."'“”‘’!。]/g, '') === NO_CHANGE.replace(/\s/g, '');
+  }
+
+  // 프레임 한 장을 보내고 설명을 스트리밍으로 받는다.
+  async function describeOnce() {
+    const frame = grabFrame();
+    if (!frame) { await sleep(300); return; }
+
+    const model = cfg.model;
+    const useFallback = model.fallback && !state.noFallback;
+    const ask = state.lastText
+      ? '직전 설명: "' + state.lastText + '"\n지금 화면을 설명하세요. 장면이 직전 설명과 사실상 같으면 "' + NO_CHANGE + '"이라고만 답하세요.'
+      : '지금 화면을 설명하세요.';
+
+    const headers = {
+      'content-type': 'application/json',
+      'x-api-key': cfg.key,
+      'anthropic-version': API_VERSION,
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
+    const body = {
+      model: model.id,
+      max_tokens: MAX_TOKENS,
+      stream: true,
+      output_config: { effort: 'low' },
+      system: cfg.prompt,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: frame } },
+          { type: 'text', text: ask },
+        ],
+      }],
+    };
+    if (useFallback) {
+      headers['anthropic-beta'] = FALLBACK_BETA;
+      body.fallbacks = 'default';
+    }
+
+    const ctrl = new AbortController();
+    state.ctrl = ctrl;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, REQUEST_TIMEOUT_MS);
+    setStatus('busy', '분석 중');
+
+    let acc = '', stop = null, servedBy = model.id, usedFallback = useFallback;
+    try {
+      let res;
+      try {
+        res = await fetch(API_URL, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        const err = new Error('network');
+        err.name = 'NetworkError'; err.usedFallback = usedFallback;
+        throw err;
+      }
+      if (!res.ok) {
+        const err = await errorFromResponse(res);
+        err.usedFallback = usedFallback;
+        throw err;
+      }
+      await readSSE(res, ev => {
+        if (ev.type === 'message_start' && ev.message && ev.message.model) {
+          servedBy = ev.message.model;
+        } else if (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'fallback') {
+          acc = '';     // 거절된 모델이 쓰던 부분은 버린다
+        } else if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') {
+          acc += ev.delta.text;
+          const t = acc.trim();
+          // "변화 없음"으로 끝날 수 있는 동안에는 화면을 바꾸지 않는다
+          if (t && !NO_CHANGE.startsWith(t) && !isNoChange(t)) showCaption(t);
+        } else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) {
+          stop = ev.delta.stop_reason;
+        } else if (ev.type === 'error' && ev.error) {
+          throw new ApiError(ev.error.type === 'overloaded_error' ? 529 : 500, ev.error.type, ev.error.message);
+        }
+      });
+    } catch (e) {
+      // 중간에 끊긴 설명은 화면에 남기지 않고 직전 설명으로 되돌린다
+      if (state.lastText) showCaption(state.lastText);
+      if (e && e.name === 'AbortError' && timedOut) {
+        const err = new Error('timeout'); err.name = 'NetworkError'; err.timedOut = true;
+        throw err;
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      if (state.ctrl === ctrl) state.ctrl = null;
+    }
+
+    const text = acc.trim();
+    const now = new Date();
+    const label = (MODELS.find(m => m.id === servedBy) || { label: servedBy }).label.replace(/ \(.*\)$/, '');
+
+    if (stop === 'refusal') {
+      if (state.hasCaption) showCaption(state.lastText);
+      setMeta(clock(now) + ' · 이 장면은 모델이 설명을 거절했습니다.', true);
+      return;
+    }
+    if (!text) {
+      if (state.hasCaption) showCaption(state.lastText);
+      setMeta(clock(now) + ' · 설명을 받지 못했습니다' + (stop ? ' (' + stop + ')' : '') + '.', true);
+      return;
+    }
+    if (isNoChange(text) && state.lastText) {
+      showCaption(state.lastText);
+      setMeta(clock(now) + ' · 변화 없음 · ' + label);
+      return;
+    }
+    showCaption(text);
+    setMeta(clock(now) + ' · ' + label);
+    state.lastText = text;
+    state.log.unshift({ at: now, text });
+    if (state.log.length > LOG_MAX) state.log.length = LOG_MAX;
+  }
+
+  // 오류를 보고, 잠깐 쉬고 다시 할지(대기 ms 반환) 멈출지(null 반환) 정한다.
+  function handleError(e) {
+    if (e.name === 'ApiError') {
+      // fallback 옵션이 거부된 것으로 보이면 한 번은 옵션 없이 다시 해 본다
+      if (e.status === 400 && e.usedFallback && /fallback|beta/i.test(e.message)) {
+        state.noFallback = true;
+        return 0;
+      }
+      if (e.status === 401 || e.status === 403) {
+        setMeta('API 키가 거부됐습니다. 설정에서 키를 확인하세요. (' + (e.message || e.status) + ')', true);
+        pause('키 오류', 'error');
+        return null;
+      }
+      if (e.status === 429 && e.code === 'enforced_spend_limit_reached') {
+        setMeta('월 사용 한도에 도달했습니다. (' + e.message + ')', true);
+        pause('한도 도달', 'error');
+        return null;
+      }
+      if (e.status === 429 || e.status >= 500) {
+        const wait = Math.min(60, Math.max(5, e.retryAfter || (e.status === 429 ? 15 : 10)));
+        setMeta((e.status === 429 ? '요청이 너무 많습니다. ' : 'API가 응답하지 못했습니다. ') + wait + '초 뒤 다시 시도합니다.', true);
+        setStatus('error', '재시도 대기');
+        return wait * 1000;
+      }
+      setMeta('요청이 거부됐습니다 (' + e.status + '): ' + e.message, true);
+      pause('오류', 'error');
+      return null;
+    }
+    // 네트워크 오류. 브라우저는 CORS 차단과 연결 실패를 구분해 주지 않는다.
+    if (e.usedFallback && navigator.onLine !== false) state.noFallback = true;
+    setMeta((e.timedOut ? '응답이 너무 오래 걸려 끊었습니다. ' : 'api.anthropic.com 에 연결하지 못했습니다. ') + '5초 뒤 다시 시도합니다.', true);
+    setStatus('error', '재시도 대기');
+    return 5000;
+  }
+
+  // canRun() 인 동안만 ms 만큼 기다린다. 멈추면 바로 빠져나온다.
+  async function waitWhileRunning(ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end && canRun()) await sleep(Math.min(200, end - Date.now()));
+  }
+
+  async function loop() {
+    for (;;) {
+      if (!canRun()) { await sleep(250); continue; }
+      let wait = cfg.interval;
+      try {
+        await describeOnce();
+        if (canRun()) setStatus('live', '보는 중');
+      } catch (e) {
+        if (e && e.name === 'AbortError') continue;   // 일시정지, 화면 가림, 카메라 전환
+        const w = handleError(e);
+        if (w === null) continue;
+        wait = w;
+      }
+      await waitWhileRunning(wait);
+    }
+  }
+
+  // ---------------------------------------------------------------- 시작
+  function showStart(errorText) {
+    $('start').hidden = false;
+    $('start-key-field').hidden = !!cfg.key;
+    const err = $('start-error');
+    err.hidden = !errorText;
+    err.textContent = errorText || '';
+  }
+
+  async function begin() {
+    const typed = $('start-key').value.trim();
+    if (typed) store.set('key', typed);
+    if (!cfg.key) { showStart('API 키를 입력하세요.'); return; }
+    $('start-btn').disabled = true;
+    try {
+      await startCamera();
+    } catch (e) {
+      showStart(e.message);
+      return;
+    } finally {
+      $('start-btn').disabled = false;
+    }
+    $('start').hidden = true;
+    $('top').hidden = false;
+    $('bottom').hidden = false;
+    setStatus('live', '보는 중');
+    keepAwake();
+    if (!state.started) { state.started = true; loop(); }
+  }
+
+  // ---------------------------------------------------------------- 시트
+  function openSheet(id) {
+    state.sheetOpen = true;     // 받고 있던 설명은 끝까지 받고, 새 요청만 멈춘다
+    $('backdrop').hidden = false;
+    $(id).hidden = false;
+  }
+  function closeSheets() {
+    state.sheetOpen = false;
+    $('backdrop').hidden = true;
+    $('settings').hidden = true;
+    $('logsheet').hidden = true;
+    if (state.started && !state.paused) setStatus('live', '보는 중');
+  }
+
+  function openSettings() {
+    $('set-key').value = cfg.key;
+    $('set-model').value = cfg.model.id;
+    $('set-interval').value = String(cfg.interval);
+    if ($('set-interval').value !== String(cfg.interval)) $('set-interval').value = '3000';
+    $('set-prompt').value = cfg.prompt;
+    openSheet('settings');
+  }
+  function saveSettings() {
+    const key = $('set-key').value.trim();
+    if (key) store.set('key', key); else store.del('key');
+    store.set('model', $('set-model').value);
+    store.set('interval', $('set-interval').value);
+    const p = $('set-prompt').value.trim();
+    if (p && p !== DEFAULT_PROMPT) store.set('prompt', p); else store.del('prompt');
+    state.noFallback = false;
+    closeSheets();
+    if (!cfg.key) {
+      pause('키 없음', 'error');
+      setMeta('API 키가 없습니다. 설정에서 키를 입력하세요.', true);
+    } else if (state.paused && statusEl.dataset.kind === 'error') {
+      resume();      // 키나 설정 문제로 멈춰 있었다면 저장과 함께 다시 시작
+    }
+  }
+
+  function openLog() {
+    const ol = $('log');
+    ol.textContent = '';
+    for (const item of state.log) {
+      const li = document.createElement('li');
+      const t = document.createElement('time');
+      t.textContent = clock(item.at);
+      const p = document.createElement('p');
+      p.textContent = item.text;
+      li.append(t, p);
+      ol.append(li);
+    }
+    $('log-empty').hidden = state.log.length > 0;
+    openSheet('logsheet');
+  }
+
+  // ---------------------------------------------------------------- 이벤트
+  for (const m of MODELS) {
+    const o = document.createElement('option');
+    o.value = m.id; o.textContent = m.label;
+    $('set-model').append(o);
+  }
+
+  $('start-btn').addEventListener('click', begin);
+  $('start-key').addEventListener('keydown', e => { if (e.key === 'Enter') begin(); });
+  $('open-settings').addEventListener('click', openSettings);
+  $('open-log').addEventListener('click', openLog);
+  $('save-settings').addEventListener('click', saveSettings);
+  $('backdrop').addEventListener('click', closeSheets);
+  document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheets));
+  $('reset-prompt').addEventListener('click', () => { $('set-prompt').value = DEFAULT_PROMPT; });
+  $('clear-key').addEventListener('click', () => { $('set-key').value = ''; });
+
+  $('toggle').addEventListener('click', () => {
+    if (state.paused) {
+      if (!cfg.key) { openSettings(); return; }
+      resume();
+    } else {
+      pause();
+    }
+  });
+
+  $('flip').addEventListener('click', async () => {
+    const prev = state.facing;
+    state.facing = prev === 'environment' ? 'user' : 'environment';
+    if (state.ctrl) state.ctrl.abort();
+    try {
+      await startCamera();
+      state.lastText = '';      // 다른 카메라는 다른 장면이다
+    } catch (e) {
+      state.facing = prev;
+      setMeta(e.message, true);
+      try { await startCamera(); } catch (e2) {}
+    }
+  });
+
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) {
+      if (state.ctrl) state.ctrl.abort();
+      return;
+    }
+    if (!state.started) return;
+    keepAwake();
+    // 화면을 가렸다 돌아오면 브라우저가 카메라를 끊어 놓았을 수 있다
+    const track = state.stream && state.stream.getVideoTracks()[0];
+    if (!track || track.readyState !== 'live') {
+      try { await startCamera(); } catch (e) { setMeta(e.message, true); }
+    } else {
+      try { await video.play(); } catch (e) {}
+    }
+  });
+
+  // 키가 저장돼 있으면 페이지를 열자마자 카메라를 켠다.
+  showStart('');
+  if (cfg.key) begin();
+})();
+</script>
+</body>
+</html>
