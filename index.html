@@ -49,6 +49,24 @@
   }
   #video.mirror { transform: scaleX(-1); }
 
+  /* 버튼과 글자를 담는 층. 화면 회전이 잠겨 있어도 기울기 센서 값으로 이 층만 돌린다. */
+  #ui {
+    position: absolute; left: 50%; top: 50%; width: 100%; height: 100%;
+    transform: translate(-50%, -50%); z-index: 2; pointer-events: none;
+    --uw: 100vw; --uh: 100vh;      /* 이 층의 가로, 세로. 스크립트가 px 로 갱신한다 */
+  }
+  #ui.rot90 {
+    transform: translate(-50%, -50%) rotate(90deg);
+    --safe-t: env(safe-area-inset-right, 0px); --safe-r: env(safe-area-inset-bottom, 0px);
+    --safe-b: env(safe-area-inset-left, 0px); --safe-l: env(safe-area-inset-top, 0px);
+  }
+  #ui.rot270 {
+    transform: translate(-50%, -50%) rotate(-90deg);
+    --safe-t: env(safe-area-inset-left, 0px); --safe-l: env(safe-area-inset-bottom, 0px);
+    --safe-b: env(safe-area-inset-right, 0px); --safe-r: env(safe-area-inset-top, 0px);
+  }
+  .bottom, .backdrop, .sheet { pointer-events: auto; }
+
   /* top bar */
   .top {
     position: absolute; left: 0; right: 0; top: 0; z-index: 2;
@@ -63,8 +81,9 @@
     height: 34px; padding: 0 13px 0 11px; border-radius: 17px;
     background: rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     font-size: 13px; font-weight: 600; letter-spacing: .01em;
-    max-width: calc(100vw - 96px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    max-width: calc(var(--uw) - 96px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  #tilt-btn { margin-left: auto; padding: 0 13px; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .chip[data-kind="live"] .dot { background: var(--live); }
   .chip[data-kind="busy"] .dot { background: var(--busy); animation: pulse 1s ease-in-out infinite; }
@@ -85,8 +104,8 @@
     background: linear-gradient(to top, rgba(0, 0, 0, .88) 0%, rgba(0, 0, 0, .7) 55%, rgba(0, 0, 0, 0) 100%);
   }
   #caption {
-    margin: 0; max-height: 38vh; overflow-y: auto;
-    font-size: clamp(19px, 5.4vw, 26px); line-height: 1.45; font-weight: 600;
+    margin: 0; max-height: calc(var(--uh) * .38); overflow-y: auto;
+    font-size: clamp(19px, calc(var(--uw) * .054), 26px); line-height: 1.45; font-weight: 600;
     text-shadow: 0 1px 8px rgba(0, 0, 0, .7);
     text-wrap: pretty;
   }
@@ -178,17 +197,15 @@
   #log p { margin: 0; font-size: 16px; line-height: 1.5; }
   .empty { margin: 8px 0 20px; font-size: 15px; color: var(--muted); }
 
-  /* 가로 화면: 답은 왼쪽 아래, 버튼은 오른쪽 아래 한 줄 */
-  @media (orientation: landscape) {
-    .top { padding-bottom: 12px; }
-    .bottom { display: flex; align-items: flex-end; gap: 18px; padding-top: 36px; }
-    .bottom .text { flex: 1; min-width: 0; }
-    #caption { max-height: 44vh; font-size: clamp(18px, 5.6vh, 26px); }
-    #meta { margin-top: 5px; }
-    .controls { flex: none; margin-top: 0; gap: 8px; }
-    .side-btn { width: 60px; }
-    #toggle { width: 58px; height: 58px; }
-  }
+  /* 가로 화면(브라우저가 돌렸거나 기울기 센서로 돌렸거나): 답은 왼쪽 아래, 버튼은 오른쪽 아래 한 줄 */
+  #ui.land .top { padding-bottom: 12px; }
+  #ui.land .bottom { display: flex; align-items: flex-end; gap: 18px; padding-top: 36px; }
+  #ui.land .bottom .text { flex: 1; min-width: 0; }
+  #ui.land #caption { max-height: calc(var(--uh) * .44); font-size: clamp(18px, calc(var(--uh) * .056), 26px); }
+  #ui.land #meta { margin-top: 5px; }
+  #ui.land .controls { flex: none; margin-top: 0; gap: 8px; }
+  #ui.land .side-btn { width: 60px; }
+  #ui.land #toggle { width: 58px; height: 58px; }
 
   @media (prefers-reduced-motion: reduce) {
     .chip[data-kind="busy"] .dot { animation: none; }
@@ -200,8 +217,10 @@
 <video id="video" playsinline muted autoplay></video>
 <canvas id="canvas" hidden></canvas>
 
+<div id="ui">
 <header class="top" id="top" hidden>
   <div class="chip" id="status" data-kind="idle" role="status"><span class="dot"></span><span id="status-text">준비 중</span></div>
+  <button class="chip" id="tilt-btn" hidden>가로 회전 켜기</button>
   <button class="icon-btn" id="open-settings" aria-label="설정">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
   </button>
@@ -228,19 +247,6 @@
   </div>
 </section>
 
-<section id="start">
-  <div class="inner">
-    <h1>AI 안경</h1>
-    <p class="lead">카메라에 보이는 장면을 실시간으로 글로 설명합니다.</p>
-    <div class="field" id="start-key-field">
-      <label for="start-key">Anthropic API 키</label>
-      <input id="start-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
-      <p class="hint">키는 이 기기의 브라우저에만 저장되고 api.anthropic.com 으로만 전송됩니다.</p>
-    </div>
-    <button class="primary" id="start-btn">카메라 시작</button>
-    <p id="start-error" role="alert" hidden></p>
-  </div>
-</section>
 
 <div class="backdrop" id="backdrop" hidden></div>
 
@@ -289,6 +295,21 @@
   <div class="sheet-body">
     <p class="empty" id="log-empty">아직 기록이 없습니다.</p>
     <ol id="log"></ol>
+  </div>
+</section>
+</div>
+
+<section id="start">
+  <div class="inner">
+    <h1>AI 안경</h1>
+    <p class="lead">카메라에 보이는 장면을 실시간으로 글로 설명합니다.</p>
+    <div class="field" id="start-key-field">
+      <label for="start-key">Anthropic API 키</label>
+      <input id="start-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
+      <p class="hint">키는 이 기기의 브라우저에만 저장되고 api.anthropic.com 으로만 전송됩니다.</p>
+    </div>
+    <button class="primary" id="start-btn">카메라 시작</button>
+    <p id="start-error" role="alert" hidden></p>
   </div>
 </section>
 
@@ -366,6 +387,9 @@
     noFallback: false,    // fallback 옵션 때문에 실패한 것으로 보이면 이 세션에서는 끈다
     wakeLock: null,
     log: [],
+    tiltOn: false,        // 기울기 센서 값이 들어오고 있는가
+    rot: 0,               // 센서로 본 폰의 방향: 0 세로, 90 오른쪽 모서리가 위, -90 왼쪽 모서리가 위
+    uiRot: 0,             // 실제로 UI 층과 전송 프레임에 적용한 회전
   };
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -404,6 +428,54 @@
     setStatus('live', '보는 중');
     syncToggle();
   }
+
+  // ---------------------------------------------------------------- 화면 방향
+  const ui = $('ui');
+
+  // UI 층의 크기와 회전을 맞춘다. 브라우저가 이미 가로로 돌렸으면 센서 회전은 쓰지 않는다.
+  function layout() {
+    const w = window.innerWidth, h = window.innerHeight;
+    const rot = w > h ? 0 : state.rot;
+    const uw = rot ? h : w, uh = rot ? w : h;
+    ui.classList.toggle('rot90', rot === 90);
+    ui.classList.toggle('rot270', rot === -90);
+    ui.classList.toggle('land', uw > uh);
+    ui.style.width = uw + 'px';
+    ui.style.height = uh + 'px';
+    ui.style.setProperty('--uw', uw + 'px');
+    ui.style.setProperty('--uh', uh + 'px');
+    state.uiRot = rot;
+  }
+
+  // deviceorientation 의 beta, gamma 로 기기 좌표에서 '위'가 어느 쪽인지 구한다.
+  function onTilt(e) {
+    if (e.beta == null || e.gamma == null) return;
+    if (!state.tiltOn) { state.tiltOn = true; $('tilt-btn').hidden = true; }   // 센서 값이 들어오면 버튼은 필요 없다
+    const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
+    const ux = -Math.cos(b) * Math.sin(g);      // +면 폰의 오른쪽 모서리가 위
+    const uy = Math.sin(b);                     // +면 폰의 윗변이 위
+    if (Math.hypot(ux, uy) < 0.5) return;       // 거의 눕혀 놓았으면 그대로 둔다
+    let rot = state.rot;
+    if (Math.abs(ux) > Math.abs(uy) * 1.5) rot = ux > 0 ? 90 : -90;
+    else if (uy > 0 && Math.abs(uy) > Math.abs(ux) * 1.5) rot = 0;
+    if (rot !== state.rot) { state.rot = rot; layout(); }
+  }
+
+  // 기울기 센서 권한을 받는다. iOS 는 사용자가 누른 동작 안에서 물어야 해서,
+  // 자동 시작처럼 누른 동작이 없으면 "가로 회전 켜기" 버튼을 보여 준다.
+  // 권한 요청이 없는 브라우저는 아래 이벤트 등록만으로 값이 들어온다.
+  function enableTilt(fromTap) {
+    const D = window.DeviceOrientationEvent;
+    if (state.tiltOn || !D || typeof D.requestPermission !== 'function') return;
+    let p;
+    try { p = D.requestPermission(); } catch (e) { p = Promise.reject(e); }
+    p.then(r => {
+      if (r !== 'denied') { $('tilt-btn').hidden = true; return; }
+      $('tilt-btn').hidden = !!fromTap;
+      if (fromTap) setMeta('동작 센서 권한이 거부돼 가로 자동 회전을 쓸 수 없습니다.', true);
+    }).catch(() => { if (!state.tiltOn) $('tilt-btn').hidden = false; });
+  }
+  window.addEventListener('deviceorientation', onTilt);
 
   // ---------------------------------------------------------------- 카메라
   function cameraErrorText(e) {
@@ -446,9 +518,18 @@
     const w = video.videoWidth, h = video.videoHeight;
     if (!w || !h || video.readyState < 2) return null;
     const scale = Math.min(1, FRAME_LONG_EDGE / Math.max(w, h));
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const cw = Math.round(w * scale), ch = Math.round(h * scale);
+    const ctx = canvas.getContext('2d');
+    if (state.uiRot) {
+      // 화면은 세로로 잠겨 있는데 폰을 가로로 들었다: 글자가 바로 서도록 프레임을 돌려서 보낸다
+      canvas.width = ch; canvas.height = cw;
+      ctx.translate(ch / 2, cw / 2);
+      ctx.rotate(-state.uiRot * Math.PI / 180);
+      ctx.drawImage(video, -cw / 2, -ch / 2, cw, ch);
+    } else {
+      canvas.width = cw; canvas.height = ch;
+      ctx.drawImage(video, 0, 0, cw, ch);
+    }
     const url = canvas.toDataURL('image/jpeg', FRAME_QUALITY);
     const i = url.indexOf(',');
     return i > 0 ? url.slice(i + 1) : null;
@@ -553,6 +634,7 @@
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, REQUEST_TIMEOUT_MS);
     setStatus('busy', '분석 중');
+    const t0 = performance.now();
 
     let acc = '', stop = null, servedBy = model.id, usedFallback = useFallback;
     try {
@@ -601,7 +683,8 @@
 
     const text = acc.trim();
     const now = new Date();
-    const label = (MODELS.find(m => m.id === servedBy) || { label: servedBy }).label.replace(/ \(.*\)$/, '');
+    const label = (MODELS.find(m => m.id === servedBy) || { label: servedBy }).label.replace(/ \(.*\)$/, '')
+      + ' · ' + ((performance.now() - t0) / 1000).toFixed(1) + '초';     // 요청을 보내고 답이 끝날 때까지 걸린 시간
 
     if (stop === 'refusal') {
       if (state.hasCaption) showCaption(state.lastText);
@@ -693,6 +776,7 @@
   }
 
   async function begin() {
+    enableTilt(false);      // 권한 요청은 누른 동작 안에서, await 보다 먼저 해야 한다
     const typed = $('start-key').value.trim();
     if (typed) store.set('key', typed);
     if (!cfg.key) { showStart('API 키를 입력하세요.'); return; }
@@ -774,6 +858,10 @@
     o.value = m.id; o.textContent = m.label;
     $('set-model').append(o);
   }
+
+  $('tilt-btn').addEventListener('click', () => enableTilt(true));
+  window.addEventListener('resize', layout);
+  layout();
 
   $('start-btn').addEventListener('click', begin);
   $('start-key').addEventListener('keydown', e => { if (e.key === 'Enter') begin(); });
